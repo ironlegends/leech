@@ -59,6 +59,26 @@ if ((Get-Content "$ir/worktree.txt" -Raw) -notmatch '1 linked worktrees') { thro
     if ((Get-Content "$ir/cargo-case.txt" -Raw) -notmatch '(?m)^\s*15 B\t4\tRust builds\s*$') { throw 'Cargo name case or manifest type changed the scan totals' }
 }
 
+# A shared target only changes the label of an existing tagged cache.
+& {
+    $sample = Join-Path $ir ("leech-cargo-config-" + [guid]::NewGuid())
+    foreach ($path in 'project/.cargo','project/target','shared-cache','other-cache') {
+        $null = New-Item -ItemType Directory -Force -Path "$sample/$path"
+    }
+    [IO.File]::WriteAllText("$sample/project/Cargo.toml", '[workspace]')
+    [IO.File]::WriteAllText("$sample/project/target/a", 'a')
+    foreach ($cache in 'shared-cache','other-cache') {
+        [IO.File]::WriteAllText("$sample/$cache/CACHEDIR.TAG", 'Signature: 8a477f597d28d172789f06886806bc55')
+    }
+    $config = "$sample/project/.cargo/config.toml"
+    [IO.File]::WriteAllText($config, 'build.target-dir = "../shared-cache"')
+    Invoke-LeechTest '--time' "$ir/configured.txt"
+    if ((Get-Content "$ir/configured.txt" -Raw) -notmatch '(?m)^\s*44 B\t2\tRust builds\s*$') { throw 'Configured target not identified' }
+    [IO.File]::WriteAllText("$sample/project/.cargo/config", '[build')
+    Invoke-LeechTest '--time' "$ir/legacy.txt"
+    if ((Get-Content "$ir/legacy.txt" -Raw) -notmatch '(?m)^\s*86 B\t2\tApp caches\s*$') { throw 'Ambiguous or invalid declaration must keep both original categories' }
+}
+
 # Use the software Direct3D adapter on runners without a physical GPU.
 $env:BLOOD_UI_FORCE_WARP = '1'
 [IO.File]::WriteAllBytes("$sample/video.bin", [byte[]]::new(3000000))
