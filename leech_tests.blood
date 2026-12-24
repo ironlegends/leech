@@ -105,6 +105,16 @@ test "only a regular cache tag with the specified header identifies a cache" {
     }
 }
 
+test "ignore a Cargo hint whose source folder never arrived" {
+    let d = Disk.new("G:/fixture", 0)
+    let pending = Batch.new()
+    pending.cargo_targets.push((99, "G:/fixture/cache"))
+    pending.listed.push(Listed { id: 99, loose: 0, files: 0, newest: 0, marks: CARGO, kids_at: 0, kids_end: 0, links_at: 0 })
+    d.merge(move pending)
+    d.finish()
+    assert d.items.is_empty()
+}
+
 test "a cache is called after the app that owns it" {
     let d = Disk.new("/x", 0)
     for i in 0..3u32 {

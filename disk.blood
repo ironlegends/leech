@@ -214,6 +214,7 @@ pub fn Disk.finish(mut d: Disk) {
     if !d.cargo_targets.is_empty() {
         let targets: std.Set<str> = std.Set.new()
         for (project, path) in move std.mem.replace(mut d.cargo_targets, []) {
+            if project.to_u64() >= d.nodes.len() { continue }
             let origin = d.nodes[project.to_u64()]
             if origin.role == PROJECT && !origin.incomplete { let _ = targets.insert(move path) }
         }
