@@ -77,6 +77,11 @@ if ((Get-Content "$ir/worktree.txt" -Raw) -notmatch '1 linked worktrees') { thro
     [IO.File]::WriteAllText("$sample/project/.cargo/config", '[build')
     Invoke-LeechTest '--time' "$ir/legacy.txt"
     if ((Get-Content "$ir/legacy.txt" -Raw) -notmatch '(?m)^\s*86 B\t2\tApp caches\s*$') { throw 'Ambiguous or invalid declaration must keep both original categories' }
+    $null = New-Item -ItemType Directory -Path "$sample/AppData"
+    [IO.File]::Copy("$sample/other-cache/CACHEDIR.TAG", "$sample/AppData/CACHEDIR.TAG")
+    [IO.File]::WriteAllText("$sample/project/.cargo/config", 'build.target-dir = "../AppData"')
+    Invoke-LeechTest '--time' "$ir/protected-cargo.txt"
+    if ((Get-Content "$ir/protected-cargo.txt" -Raw) -notmatch '(?m)^\s*129 B\t3\tApp caches\s*$') { throw 'Protected cache reclassified as a Rust build' }
 }
 
 # Use the software Direct3D adapter on runners without a physical GPU.

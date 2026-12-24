@@ -14,7 +14,8 @@ priv fn declared_target(project: str, bytes: [u8]) -> Option<str> {
     } else if parts.len() != 1 { return .None }
     let leaf = parts[parts.len() - 1]
     if leaf == "" || leaf == "." || leaf == ".." || leaf.contains(":") || leaf.contains("{") { return .None }
-    .Some(windows_root(leaf, base))
+    let target = windows_root(leaf, base)
+    if windows_project_root(target) { .Some(move target) } else { .None }
 }
 
 priv fn win_present(fd: std.os.BorrowedFd, directory: bool) -> bool needs { Folder } {
