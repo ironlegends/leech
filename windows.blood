@@ -87,7 +87,7 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
                     }
                     let size = (data.size_hi.to_u64() << 32) | data.size_lo.to_u64()
                     let modified = win_time(data.write_hi, data.write_lo)
-                    if job.cargo_config && size > 0 && size <= 16384 {
+                    if job.cargo_project != NONE && size > 0 && size <= 16384 {
                         if name == "config" { config = true } else if name == "config.toml" { modern = true }
                     }
                     me.files += 1
@@ -106,10 +106,10 @@ fn Scan.list_windows(s: Scan, job: Work, mut me: Listed, mut mine: Vec<Work>, mu
     }
     if me.denied || s.stop.load(.Acquire) { return }
     if cargo_kid != NONE && (me.marks & CARGO) != 0 && (me.marks & BARE) != BARE && windows_project_root(folder) {
-        mine[cargo_kid.to_u64()].cargo_config = true
+        mine[cargo_kid.to_u64()].cargo_project = job.id
     }
-    if job.cargo_config && (config || modern) && win_case_flags(wide.view_of()) == 0 {
-        if win_cargo_target(folder, config, modern) is .Some(target) { out.cargo_targets.push(move target) }
+    if job.cargo_project != NONE && (config || modern) && win_case_flags(wide.view_of()) == 0 {
+        if win_cargo_target(folder, config, modern) is .Some(target) { out.cargo_targets.push((job.cargo_project, move target)) }
     }
 }
 

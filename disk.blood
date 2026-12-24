@@ -54,7 +54,7 @@ pub struct Disk {
     owner: std.Map<u32, u32> = std.Map.new()
     /// Folders that arrived before their parent.
     late: Vec<Batch> = []
-    cargo_targets: std.Set<str> = std.Set.new()
+    cargo_targets: Vec<(u32,str)> = []
     counted: std.Set<u64> = std.Set.new()
     sums: [Sum; 15] = [Sum {}; 15]
     files: u64 = 0
@@ -72,7 +72,7 @@ pub fn Disk.new(root: str, now: u32) -> Disk {
 
 /// Adds one batch to the tree and to every total above it.
 pub fn Disk.merge(mut d: Disk, move b: Batch) {
-    for hint in b.cargo_targets { let _ = d.cargo_targets.insert(hint.clone()) }
+    for (project, path) in b.cargo_targets { d.cargo_targets.push((project, path.clone())) }
     d.late.push(move b)
     // A folder can arrive before its parent. It then waits for a later batch.
     let left = d.late.len()
@@ -212,14 +212,18 @@ pub fn Disk.finish(mut d: Disk) {
     // A config may arrive after its target or come from a different project. Only
     // rename cache items that survived the complete scan; never look up a configured path.
     if !d.cargo_targets.is_empty() {
+        let targets: std.Set<str> = std.Set.new()
+        for (project, path) in move std.mem.replace(mut d.cargo_targets, []) {
+            let origin = d.nodes[project.to_u64()]
+            if origin.role == PROJECT && !origin.incomplete { let _ = targets.insert(move path) }
+        }
         for ix in 0..d.items.len() {
             let it = d.items[ix]
-            if it.kind == .Caches && (d.nodes[it.node.to_u64()].marks & CACHE_TAG) != 0 && d.cargo_targets.contains(d.path(it.node)) {
+            if it.kind == .Caches && (d.nodes[it.node.to_u64()].marks & CACHE_TAG) != 0 && targets.contains(d.path(it.node)) {
                 d.items[ix].kind = .Rust
                 d.items[ix].configured = true
             }
         }
-        d.cargo_targets = std.Set.new()
     }
     d.sort()
     // The scan also marked descendants inside a cache. Only its root

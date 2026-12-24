@@ -18,6 +18,7 @@ priv fn declared_target(project: str, bytes: [u8]) -> Option<str> {
 }
 
 priv fn win_present(fd: std.os.BorrowedFd, directory: bool) -> bool needs { Folder } {
+    if std.os.target_os() != 2 { return false }
     std.os.with_win32_handle(fd, |h: u64| -> bool {
         let info = WinCaseInfo {}
         Folder.case_info(h, 9, mut info, 8) != 0 && !win_skip(info.flags) && (info.flags & 0x40) == 0 && ((info.flags & 16) != 0) == directory
