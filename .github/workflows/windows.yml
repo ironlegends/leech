@@ -1,69 +1,63 @@
-name: Windows preview
+name: "Leech #48: read-only baseline"
 on:
-  workflow_dispatch:
   push:
-    paths: &windows_paths
-      - '*.blood'
-      - package.lock
-      - tools/windows.ps1
-      - .github/workflows/windows.yml
-  pull_request:
-    paths: *windows_paths
-
+    branches: [qa/48-cli-baseline]
 permissions:
   contents: read
-
 jobs:
-  compile:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Compile Leech with Blood for Windows
-        run: |
-          set -eu
-          compiler="$RUNNER_TEMP/blood"
-          mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
-          tar xzf "$compiler/dist.tgz" -C "$compiler"
-          export BLOOD_STD_STORE="$compiler/std-store"
-          "$compiler/blood" pkg fetch
-          git diff --exit-code -- package.lock
-          "$compiler/blood" build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o ir-win
-          cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} ir-win/
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: windows-ir
-          path: ir-win/
-          retention-days: 1
-
-  windows:
-    needs: compile
+  baseline:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: windows-ir
-          path: ir-win
-      - name: Link and test Leech on Windows x64
-        shell: pwsh
-        run: ./tools/windows.ps1
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: leech-windows-x64
-          path: dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: windows-test-frame
-          path: ir-win/frame.bgra
-          retention-days: 1
+      - name: Compare two CLI scans of a disposable NTFS fixture
+        shell: python
+        run: |
+          import _winapi, hashlib, io, os, pathlib, re, stat, subprocess, urllib.request, zipfile
+          P = pathlib.Path
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+          root = P(os.environ["GITHUB_WORKSPACE"]) / "issue48-baseline"
+          root.mkdir()  # Fresh isolated directory, no checkout or user files.
+          work, outside, profile = [root / name for name in ("workspace", "sentinel", "profile")]
+          for d in (work, outside, profile): d.mkdir()
+          modules, target = work / "node_modules", work / "sibling" / "target"
+          deep = modules / "package"
+          for d in (deep, target): d.mkdir(parents=True)
+          files = {work/"package.json": b"{}", modules/"bundle.js": b"a"*7,
+                   target.parent/"Cargo.toml": b"[package]", target/"build": b"12345",
+                   outside/"do-not-read": b"x"*31}
+          for p, data in files.items(): p.write_bytes(data)
+
+          url = "https://github.com/cyriltovena/leech/releases/download/v0.1.2/leech-0.1.2-windows-x64.zip"
+          with urllib.request.urlopen(url, timeout=30) as response: package = response.read(1054383)
+          require(hashlib.sha256(package).hexdigest() == "23b74112c4f482482e5480c3353d826734bb04237914a7f5a74e7632bf6112cc", "ZIP hash mismatch")
+          with zipfile.ZipFile(io.BytesIO(package)) as archive: binary = archive.read("Leech.exe")
+          require(hashlib.sha256(binary).hexdigest() == "40673393fcd42aa48edb64961bd89fe02bf8ade3dd85097148edd0973ebdbc6f", "PE hash mismatch")
+          exe = root / "Leech.exe"
+          exe.write_bytes(binary)
+          env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR")}
+          env.update({k: str(profile) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")})
+          env["PATH"] = str(P(env["SYSTEMROOT"]) / "System32")
+
+          def junction(p):
+              _winapi.CreateJunction(str(outside), str(p))
+              require(p.lstat().st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT and os.path.normcase(os.readlink(p).removeprefix("\\\\?\\")) == os.path.normcase(str(outside)), "Unexpected fixture junction")
+          def scan():
+              result = subprocess.run([str(exe), str(work), "--time"], cwd=root, env=env,
+                                      capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+              require(result.returncode == 0 and not result.stderr, "CLI scan failed")
+              report = result.stdout.decode("utf-8").splitlines()
+              require(re.fullmatch(r"4 files, [0-9,]+ nodes, 0 private, .+", report[0]), "Unexpected file count or incomplete scan")
+              return sorted(row.strip() for row in report if "\t" in row)
+          junction(work / "opaque-sibling")
+          control = scan()
+          expected = sorted(["7 B\t1\tnode_modules", "5 B\t1\tRust builds"])
+          require(control == expected, "Sibling junction control failed: " + repr(control))
+          junction(deep / "opaque")
+          observed = scan()
+          require(all(p.read_bytes() == data for p, data in files.items()), "A fixture file changed")
+          print("Control:", control, "\nNested junction:", observed, "\nExpected after fix: 5 B / 1 Rust builds only")
+          require(observed == expected, "Baseline defect not reproduced exactly")
+          print("BASELINE_DEFECT_REPRODUCED: the opaque node_modules cache was still listed; the healthy Rust cache was retained.")
