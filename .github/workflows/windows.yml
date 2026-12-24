@@ -1,69 +1,52 @@
-name: Windows preview
+name: Leech 31 Windows typecheck
 on:
-  workflow_dispatch:
   push:
-    paths: &windows_paths
-      - '*.blood'
-      - package.lock
-      - tools/windows.ps1
-      - .github/workflows/windows.yml
-  pull_request:
-    paths: *windows_paths
+    branches: [ci/31-windows-typecheck-owned]
 
 permissions:
   contents: read
 
 jobs:
-  compile:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Compile Leech with Blood for Windows
-        run: |
-          set -eu
-          compiler="$RUNNER_TEMP/blood"
-          mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
-          tar xzf "$compiler/dist.tgz" -C "$compiler"
-          export BLOOD_STD_STORE="$compiler/std-store"
-          "$compiler/blood" pkg fetch
-          git diff --exit-code -- package.lock
-          "$compiler/blood" build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o ir-win
-          cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} ir-win/
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: windows-ir
-          path: ir-win/
-          retention-days: 1
-
-  windows:
-    needs: compile
+  check:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 8
+    env:
+      BLOOD_TOOLCHAIN_AUTO: '0'
+      BLOOD_DAEMON: '0'
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: bce6730ce5432398badfc233587ac0d93f9acb54
           persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: windows-ir
-          path: ir-win
-      - name: Link and test Leech on Windows x64
+      - name: Typecheck the candidate with Blood 0.0.22
         shell: pwsh
-        run: ./tools/windows.ps1
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: leech-windows-x64
-          path: dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: windows-test-frame
-          path: ir-win/frame.bgra
-          retention-days: 1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne 'bce6730ce5432398badfc233587ac0d93f9acb54' -or
+              (git rev-parse 'HEAD^{tree}') -cne '4a17962a793d2bd723f3837a2872fe7ddec397ec') { throw 'Wrong source' }
+
+          $work = Join-Path $env:RUNNER_TEMP 'leech-31'
+          $null = New-Item $work -ItemType Directory
+          $zip = Join-Path $work 'blood.zip'
+          Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') { throw 'Unexpected Blood archive' }
+          $kit = Join-Path $work 'kit'
+          Expand-Archive -LiteralPath $zip -DestinationPath $kit
+          $blood = Join-Path $kit 'bin/blood.exe'
+          $env:BLOOD_STD_STORE = Join-Path $kit 'share/blood/std-store'
+          $env:BLOOD_PKG_CACHE = Join-Path $work 'packages'
+
+          $lock = '3713ec9a7db452bef9cb2ce337ed35d2033105a3'
+          if ((git hash-object --no-filters package.lock) -cne $lock) { throw 'Unexpected lockfile' }
+          & $blood pkg fetch
+          if ((git hash-object --no-filters package.lock) -cne $lock) { throw 'Lockfile changed' }
+          git diff --exit-code HEAD --
+          $env:BLOOD_OFFLINE = '1'
+          & $blood --db (Join-Path $work 'db') check
+          if ($LASTEXITCODE -ne 0) { throw "Blood check exited $LASTEXITCODE" }
+          'Leech #31: candidate typecheck passed; no runtime test.'
