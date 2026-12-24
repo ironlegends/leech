@@ -32,9 +32,9 @@ priv fn win_cargo_target(folder: str, legacy: bool, modern: bool) -> Option<str>
     if std.os.target_os() != 2 || folder.len() < 4 || folder.byte(1) != 58 || folder.byte(2) != 47 { return .None }
     let project = try { std.path.parent_in(.Windows, folder)? } catch { NotFound {} => return .None }
     try {
-        let dir = std.os.DirFd.open_dir_nofollow(folder[0..3])?
+        let dir = std.os.DirFd.open_dir_nofollow(folder[0..3].clone())?
         defer std.os.DirFd.close_quiet(move dir)
-        for component in folder[3..folder.len()].split("/") {
+        for component in folder[3..folder.len()].clone().split("/") {
             if !win_present(dir.borrow(), true) || component == "" || component == "." || component == ".." || component.contains(":") { return .None }
             let sub = dir.open_dir_at_nofollow(component)?
             std.os.DirFd.close_quiet(move dir)
