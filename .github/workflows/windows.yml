@@ -1,69 +1,119 @@
-name: Windows preview
+name: "Leech #31: configured Cargo caches"
 on:
-  workflow_dispatch:
   push:
-    paths: &windows_paths
-      - '*.blood'
-      - package.lock
-      - tools/windows.ps1
-      - .github/workflows/windows.yml
-  pull_request:
-    paths: *windows_paths
-
+    branches: [qa/31-cli-native]
 permissions:
   contents: read
-
 jobs:
-  compile:
-    runs-on: ubuntu-24.04
+  verify:
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Compile Leech with Blood for Windows
-        run: |
-          set -eu
-          compiler="$RUNNER_TEMP/blood"
-          mkdir "$compiler"
-          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$compiler/dist.tgz"
-          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $compiler/dist.tgz" | sha256sum -c -
-          tar xzf "$compiler/dist.tgz" -C "$compiler"
-          export BLOOD_STD_STORE="$compiler/std-store"
-          "$compiler/blood" pkg fetch
-          git diff --exit-code -- package.lock
-          "$compiler/blood" build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o ir-win
-          cp "$compiler"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} ir-win/
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: windows-ir
-          path: ir-win/
-          retention-days: 1
-
-  windows:
-    needs: compile
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: windows-ir
-          path: ir-win
-      - name: Link and test Leech on Windows x64
+      - name: Build the exact candidate with the pinned Blood Windows kit
         shell: pwsh
-        run: ./tools/windows.ps1
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: leech-windows-x64
-          path: dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: windows-test-frame
-          path: ir-win/frame.bgra
-          retention-days: 1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Wrong runner' }
+          $base = 'bce6730ce5432398badfc233587ac0d93f9acb54'
+          $tree = '4a17962a793d2bd723f3837a2872fe7ddec397ec'
+          git clone --config core.autocrlf=false --config core.eol=lf --config core.symlinks=false --no-tags --no-checkout --depth 2 --single-branch --branch qa/31-cli-native https://github.com/ironlegends/leech.git source
+          Set-Location source
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git rev-parse 'HEAD^') -cne $base) { throw 'Wrong QA commit or parent' }
+          git checkout --quiet --detach $base
+          if ((git rev-parse 'HEAD^{tree}') -cne $tree -or (git status --porcelain)) { throw 'Wrong candidate tree' }
+
+          $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Missing Visual Studio C++ desktop tools' }
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
+          if (!$env:WindowsSDKVersion -or !(Test-Path "$env:WindowsSdkDir/Lib/$env:WindowsSDKVersion/um/x64/kernel32.lib")) { throw 'Missing Windows x64 SDK' }
+          $llvm = @("$env:ProgramFiles/LLVM/bin", "$vs/VC/Tools/Llvm/x64/bin", "$vs/VC/Tools/Llvm/bin") | Where-Object { (Test-Path "$_/clang.exe") -and (Test-Path "$_/lld-link.exe") } | Select-Object -First 1
+          if (!$llvm) { throw 'clang.exe and lld-link.exe must already be installed' }
+          $env:CC = (Resolve-Path "$llvm/clang.exe").Path
+          $env:BLOOD_CC = $env:CC
+          $env:PATH = "$llvm;$env:PATH"
+          $version = (& $env:CC --version) -join ' '
+          if ($version -notmatch 'clang version (\d+)' -or [int]$Matches[1] -lt 16) { throw 'Clang 16+ required' }
+          & "$llvm/lld-link.exe" --version
+          Write-Host "Candidate $base / tree $tree; $version; SDK $env:WindowsSDKVersion"
+
+          $kit = Join-Path $env:RUNNER_TEMP 'blood-0.0.22'
+          $zip = "$kit.zip"
+          $url = 'https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff') { throw 'Blood ZIP digest mismatch' }
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $kit)
+          $blood = Join-Path $kit 'bin/blood.exe'
+          if ((Get-FileHash $blood).Hash -ne 'c2126a3dcee206c40d7cc2f692b40ea5d200628b51aa944fc9017a485e36823c') { throw 'Blood compiler digest mismatch' }
+          # Restore sealed proof times in archive order, as in the upstream installer.
+          $z = [IO.Compression.ZipFile]::OpenRead($zip)
+          try { $proof = @($z.Entries | Where-Object { $_.Name -and $_.FullName -match '^share/blood/std-store/k2-std/[0-9a-f]+/proofs/' } | ForEach-Object FullName) } finally { $z.Dispose() }
+          $ticks = [IO.File]::ReadAllBytes((Join-Path $kit '.blood-proof-mtimes'))
+          if ($ticks.Length -ne 8 * $proof.Count) { throw 'Unexpected proof time index' }
+          for ($i = 0; $i -lt $proof.Count; $i++) { [IO.File]::SetLastWriteTimeUtc((Join-Path $kit $proof[$i]), [DateTime]::new([BitConverter]::ToInt64($ticks, 8*$i), [DateTimeKind]::Utc)) }
+          $env:BLOOD_STD_STORE = Join-Path $kit 'share/blood/std-store'
+          $env:BLOOD_TOOLCHAIN_AUTO = '0'
+          $env:BLOOD_DAEMON = '0'
+          $db = Join-Path $env:RUNNER_TEMP 'leech31-store'
+          & $blood --version
+          if ((git hash-object --no-filters package.lock) -cne '3713ec9a7db452bef9cb2ce337ed35d2033105a3') { throw 'Unexpected lockfile' }
+          & $blood pkg fetch
+          git diff --exit-code HEAD -- package.lock
+          $env:BLOOD_OFFLINE = '1'
+          $ir = Join-Path $env:RUNNER_TEMP 'leech31-ir'
+          & $blood --db $db build leech.main --release --emit-ir --target x86_64-pc-windows-msvc -o $ir
+
+          # Reuse the project's link recipe, without its GUI or render tests.
+          $script = Get-Content "$ir/bootstrap.ps1" -Raw
+          $libs = 'd3d12 dxgi dwrite dcomp dwmapi imm32 ole32 oleaut32 dxguid user32 gdi32'
+          $extra = ($libs.Split(' ') | ForEach-Object { "'-l$_'" }) -join ' '
+          $marker = 'blood0.res @sysLibs'
+          if ([regex]::Matches($script, [regex]::Escape($marker)).Count -ne 1) { throw 'Unknown Blood link command' }
+          $script.Replace($marker, "$marker $extra '-Wl,/subsystem:windows,/entry:mainCRTStartup'") | Set-Content "$ir/link.ps1" -Encoding utf8NoBOM
+          & "$ir/link.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Link failed ($LASTEXITCODE)" }
+          git diff --exit-code HEAD
+          $exe = (Resolve-Path "$ir/blood0.exe").Path
+          $sha = (Get-FileHash $exe).Hash.ToLowerInvariant()
+          Write-Host "BUILT_CANDIDATE $base PE=$sha"
+          "CANDIDATE_EXE=$exe","CANDIDATE_SHA256=$sha" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify configured Cargo cache classification
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, re, subprocess, sys
+          from pathlib import Path
+          if sys.version_info < (3, 12):
+              raise RuntimeError("Python 3.12+ is required for Path.is_junction")
+          lab = Path(os.environ["GITHUB_WORKSPACE"]) / "issue31-native"
+          lab.mkdir()
+          candidate = Path(os.environ["CANDIDATE_EXE"])
+          runner_sha = os.environ["CANDIDATE_SHA256"]
+          exe = lab / "Leech.exe"
+          data = candidate.read_bytes()
+          if hashlib.sha256(data).hexdigest() != runner_sha:
+              raise RuntimeError("Candidate PE changed after build")
+          exe.write_bytes(data)
+          oracle = lab / "oracle.py"
+          src = Path(os.environ["GITHUB_WORKSPACE"]) / "source"
+          data = subprocess.check_output(["git", "-C", str(src), "cat-file", "blob",
+                                          os.environ["GITHUB_SHA"] + ":.github/ci/issue31.py"])
+          if hashlib.sha256(data).hexdigest() != "d5c01d1e1fad47750e0ba91dce764a9035745ce51b31335225c251f037f93132":
+              raise RuntimeError("Wrong oracle")
+          oracle.write_bytes(data)
+          env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR")}
+          env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
+          receipt_path = Path(subprocess.check_output(
+              [sys.executable, "-I", "-B", str(oracle), str(exe), runner_sha],
+              env=env, cwd=lab, text=True, timeout=90).strip()).resolve()
+          if not receipt_path.is_relative_to(lab) or receipt_path.name != "receipt.json":
+              raise RuntimeError("Missing private fixture result")
+          r = json.loads(receipt_path.read_text())
+          if r["sha"] != runner_sha or len(r["runs"]) != 4:
+              raise RuntimeError("Unexpected fixture result")
+          for case in r["runs"]:
+              print(case["label"])
+              print(case["stdout"])
+          print("ISSUE_31_NATIVE_ORACLE_PASSED: four read-only scans, fixture contents unchanged.")
