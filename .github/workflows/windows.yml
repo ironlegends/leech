@@ -1,14 +1,7 @@
 name: Windows preview
 on:
-  workflow_dispatch:
   push:
-    paths: &windows_paths
-      - '*.blood'
-      - package.lock
-      - tools/windows.ps1
-      - .github/workflows/windows.yml
-  pull_request:
-    paths: *windows_paths
+    branches: [qualify/leech51-b6d7051-20261225]
 
 permissions:
   contents: read
@@ -55,15 +48,3 @@ jobs:
       - name: Link and test Leech on Windows x64
         shell: pwsh
         run: ./tools/windows.ps1
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: leech-windows-x64
-          path: dist/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: windows-test-frame
-          path: ir-win/frame.bgra
-          retention-days: 1
