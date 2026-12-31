@@ -1,0 +1,63 @@
+name: Windows 11 RecycleItem refusals
+on:
+  push:
+    branches: [test/windows-recycle-refusals]
+permissions:
+  contents: read
+
+jobs:
+  refusal:
+    if: github.repository == 'ironlegends/leech'
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [disabled, quota]
+    steps:
+      - name: Reject non-hosted runners before checkout
+        if: runner.environment != 'github-hosted'
+        shell: pwsh
+        run: throw 'Disposable GitHub-hosted runner required'
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - name: Compile the x64 probe
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" arm64_amd64 || exit /b 1
+          cl /nologo /std:c++20 /EHsc /W4 /WX /MT tools\recycle-refusal.cpp ole32.lib shell32.lib uuid.lib || exit /b 1
+      - name: Require refusal and intact source on this disposable VM
+        shell: pwsh
+        env:
+          LEECH_HOSTED_VM: ${{ runner.environment }}
+          POLICY: ${{ matrix.policy }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:LEECH_HOSTED_VM -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
+              $env:RUNNER_ARCH -ne 'ARM64' -or $env:POLICY -notin 'disabled', 'quota') { throw 'Hosted Windows 11 job required' }
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host $os.Caption $os.BuildNumber $env:ImageVersion
+          if ($os.ProductType -ne 1 -or $os.Caption -notmatch 'Windows 11' -or [int]$os.BuildNumber -lt 22000) {
+            throw 'Unexpected OS'
+          }
+          $volume = Get-CimInstance Win32_Volume -Filter "DriveLetter='C:'"
+          if ($volume.FileSystem -ne 'NTFS' -or $volume.DriveType -ne 3) { throw 'Fixed NTFS required' }
+          $guid = [guid]::Parse(($volume.DeviceID -split '[{}]')[1]).ToString('B')
+          # Only the hosted VM's test volume and disposable user profile.
+          $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(
+            "Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\$guid")
+          try {
+            $disabled = [int]($env:POLICY -eq 'disabled')
+            $key.SetValue('MaxCapacity', 16, 'DWord')
+            $key.SetValue('NukeOnDelete', $disabled, 'DWord')
+            $key.Flush()
+            if ($key.GetValue('NukeOnDelete') -ne $disabled -or $key.GetValue('MaxCapacity') -ne 16) {
+              throw 'Per-volume settings did not persist'
+            }
+            Write-Host "NukeOnDelete=$disabled MaxCapacity=16 MiB"
+          } finally { $key.Dispose() }
+          & .\recycle-refusal.exe $env:POLICY
+          if ($LASTEXITCODE -ne 0) { throw "Refusal not established ($LASTEXITCODE)" }
