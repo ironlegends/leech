@@ -15,6 +15,8 @@
 
 using Microsoft::WRL::ComPtr;
 using std::wstring;
+extern "C" void* ui_win_hwnd_for_host(uint64_t) { return nullptr; }
+extern "C" int32_t leech_recycle_cache(const wchar_t*, uint64_t, uint64_t, uint64_t);
 #define REQUIRE(x) do { if (!(x)) { std::fprintf(stderr, "Check failed at line %d: %s\n", __LINE__, #x); std::exit(2); } } while (false)
 
 static FILE_ID_INFO inspect(const wstring& path, const std::string* expected = nullptr) {
@@ -88,6 +90,15 @@ static void run(bool disabled) {
     std::puts("Original paths, NTFS identities and both file contents are intact.");
     REQUIRE(!moved.Get());
     REQUIRE(hr == (disabled ? COPYENGINE_E_RECYCLE_FORCE_NUKE : COPYENGINE_E_RECYCLE_SIZE_TOO_BIG));
+
+    // Exercise the same refusal through the exact implementation under review.
+    uint64_t id[2]{};
+    std::memcpy(id, &before[1].FileId, sizeof(id));
+    const auto result = leech_recycle_cache(cache.c_str(), before[1].VolumeSerialNumber, id[0], id[1]);
+    const auto finalState = snapshot();
+    REQUIRE(std::memcmp(before.data(), finalState.data(), sizeof(before)) == 0);
+    REQUIRE(result == 1);
+    std::puts("Leech reported refusal and preserved all source identities and bytes.");
 }
 
 int wmain(int argc, wchar_t** argv) {

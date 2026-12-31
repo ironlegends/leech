@@ -23,12 +23,19 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: tools
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: 4468a7df3f32c39bba7aaacb9636bc33ee644060
+          sparse-checkout: packaging
+          path: candidate
       - name: Compile the x64 probe
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
           call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" arm64_amd64 || exit /b 1
-          cl /nologo /std:c++20 /EHsc /W4 /WX /MT tools\recycle-refusal.cpp ole32.lib shell32.lib uuid.lib || exit /b 1
+          cl /nologo /std:c17 /W4 /WX /MT /c candidate\packaging\folder_windows.c || exit /b 1
+          cl /nologo /std:c++20 /EHsc /W4 /WX /MT tools\recycle-refusal.cpp folder_windows.obj ole32.lib shell32.lib uuid.lib || exit /b 1
       - name: Require refusal and intact source on this disposable VM
         shell: pwsh
         env:
